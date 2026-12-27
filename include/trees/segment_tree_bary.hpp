@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 #include "macros.hpp"
@@ -40,33 +42,72 @@ struct segment_tree_bary {
         }
         m_ptr = m_data.data() + Height * sizeof(uint32_t);
 
-        std::vector<int64_t> tmp(Node::fanout);
         uint8_t* begin = m_data.data() + total_size;  // end
-        uint64_t step = 1;
-        for (int h = Height - 1; h >= 0; --h, step *= Node::fanout) {
-            uint64_t nodes = num_nodes_per_level[h];
-            begin -= nodes * Node::bytes;
-            uint8_t* out = begin;
-            for (uint64_t i = 0, base = 0; i != nodes; ++i) {
-                for (int64_t& x : tmp) {
-                    int64_t sum = 0;
-                    for (uint64_t k = 0; k != step and base + k < n; ++k) {
-                        sum += input[base + k];
-                    }
-                    x = sum;
-                    base += step;
-                }
 
-                // shift everything right by 1, except the leaves
-                if (step != 1) {
-                    for (int i = Node::fanout - 1; i > 0; --i) {
-                        tmp[i] = tmp[i - 1];
-                    }
+        uint64_t leaf_nodes = num_nodes_per_level[Height - 1];
+        begin -= leaf_nodes * Node::bytes;
+        uint8_t* out = begin;
+
+        std::vector<int64_t> prev_sums;
+        if constexpr (Height > 1) { prev_sums.resize(leaf_nodes); }
+
+        uint64_t full_leaves = n / Node::fanout;
+        for (uint64_t i = 0, base = 0; i != full_leaves;
+             ++i, base += Node::fanout) {
+            Node::build(input + base, out);
+            if constexpr (Height > 1) {
+                prev_sums[i] = Node(out).sum(Node::fanout - 1);
+            }
+            out += Node::bytes;
+        }
+
+        uint64_t rem = n % Node::fanout;
+        if (rem != 0) {
+            int64_t tmp[Node::fanout];
+            uint64_t base = full_leaves * Node::fanout;
+            for (uint64_t k = 0; k != rem; ++k) tmp[k] = input[base + k];
+            std::fill(tmp + rem, tmp + Node::fanout, 0);
+            Node::build(tmp, out);
+            if constexpr (Height > 1) {
+                prev_sums[full_leaves] = Node(out).sum(Node::fanout - 1);
+            }
+        }
+
+        if constexpr (Height > 1) {
+            int64_t tmp[Node::fanout];
+            std::vector<int64_t> cur_sums;
+            for (int h = Height - 2; h >= 0; --h) {
+                uint64_t nodes = num_nodes_per_level[h];
+                uint64_t prev_nodes = num_nodes_per_level[h + 1];
+                begin -= nodes * Node::bytes;
+                out = begin;
+                if (h > 0) cur_sums.resize(nodes);
+
+                for (uint64_t i = 0, base = 0; i != nodes;
+                     ++i, base += Node::fanout) {
+                    uint64_t count =
+                        std::min<uint64_t>(Node::fanout, prev_nodes - base);
                     tmp[0] = 0;
-                }
+                    uint64_t limit =
+                        std::min<uint64_t>(count, Node::fanout - 1);
+                    for (uint64_t k = 0; k != limit; ++k) {
+                        tmp[k + 1] = prev_sums[base + k];
+                    }
+                    if (limit + 1 < Node::fanout) {
+                        std::fill(tmp + limit + 1, tmp + Node::fanout, 0);
+                    }
 
-                Node::build(tmp.data(), out);
-                out += Node::bytes;
+                    Node::build(tmp, out);
+                    if (h > 0) {
+                        int64_t total = Node(out).sum(Node::fanout - 1);
+                        if (count == Node::fanout) {
+                            total += prev_sums[base + Node::fanout - 1];
+                        }
+                        cur_sums[i] = total;
+                    }
+                    out += Node::bytes;
+                }
+                if (h > 0) prev_sums.swap(cur_sums);
             }
         }
     }
